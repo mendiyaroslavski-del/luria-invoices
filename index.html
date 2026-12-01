@@ -697,7 +697,7 @@ const canonNum = s => { s = String(s || '').trim(); const m = s.match(/^(\d+)\s*
 const normNum = s => String(s || '').replace(/\D/g, '').replace(/^0+/, '');
 const sameSup = (a, b) => { a = String(a || '').trim(); b = String(b || '').trim(); return !!a && !!b && (a === b || a.includes(b) || b.includes(a)); };
 const INVOICE_TYPES = ['חשבונית מס', 'חשבונית מס קבלה', 'חשבונית זיכוי'];
-const DOC_TYPES = ['חשבונית מס', 'חשבונית מס קבלה', 'תעודת משלוח', 'חשבונית זיכוי', 'קבלה', 'הצעת מחיר', 'אחר'];
+const DOC_TYPES = ['חשבונית מס', 'חשבונית מס קבלה', 'תעודת משלוח', 'חשבונית זיכוי', 'קבלה', 'אישור הקצאה', 'הצעת מחיר', 'אחר'];
 
 // Supplier names exactly as the big system writes them, most used first.
 function farmSuppliers() {
@@ -750,16 +750,19 @@ async function analyzeInvoice(file) {
         { type: 'text', text: `זה מסמך שהתקבל אצל "אתרוגי לוריא" (הלקוח). נתח אותו והחזר JSON בלבד, בלי שום טקסט נוסף:
 {
   "supplier": "שם העסק שהנפיק את המסמך — לא אתרוגי לוריא",
+  "customerDoc": "true אם זה מסמך מול לקוח שלנו (מכירה שלנו, חשבונית שהוצאנו, אישור תשלום/העברה שלקוח שילם לנו). שים לב: MADRIN (וינה, אוסטריה) הוא לקוח שקונה מאיתנו — לא ספק, ואינו הספק הישראלי \"מהדרין פרי אור\". אחרת false",
   "issuedByLuria": "true אם את המסמך הנפיקה אתרוגי לוריא בע\\"מ (ח.פ. 516151610) — למשל חשבונית / זיכוי / קבלה שאנחנו הוצאנו ללקוח, גם אם הוחזר חתום. אחרת false",
   "issuerId": "ח.פ. / עוסק מורשה של מי שהנפיק את המסמך, או null",
   "knownSupplier": "אם זה אחד מהספקים ברשימה למטה — השם בדיוק כפי שהוא ברשימה, אחרת null",
   "docType": ${DOC_TYPES.map(t => '"' + t + '"').join(' | ')},
-  "docNumber": "מספר המסמך. אם יש בו אותיות לטיניות (כמו SI) — כתוב אותן לפני הספרות, למשל SI26607000567",
+  "docNumber": "מספר המסמך. (אם זה אישור הקצאה — מספר החשבונית שאליה הוא שייך.) אם יש בו אותיות לטיניות (כמו SI) — כתוב אותן לפני הספרות, למשל SI26607000567",
   "date": "תאריך המסמך בפורמט YYYY-MM-DD",
   "amount": "הסכום הסופי לתשלום כולל מע\\"מ — מספר בלבד",
   "allocationNumber": "מספר הקצאה של רשות המסים (בדרך כלל 9 ספרות, מופיע ליד 'מספר הקצאה' / 'מס' הקצאה') — ספרות בלבד, או null",
   "forInvoice": "אם זו קבלה: מספר החשבונית שהיא משלמת, אחרת null"
 }
+חשבון חודשי / חשבונית תקופתית של ספק שירות (פרטנר, סלקום, בזק, הוט, חברת החשמל, מים, ארנונה, ביטוח, ליסינג וכד׳) הוא "חשבונית מס" — גם אם כתוב עליו "חשבון", "חשבונית עסקה" או "פירוט חיובים". amount = הסכום לתשלום כולל מע"מ.
+"אישור הקצאה" = מסמך נפרד (לא החשבונית עצמה) שכל מטרתו לאשר מספר הקצאה מרשות המסים לחשבונית — למשל אישור/צילום מסך ממערכת "חשבוניות ישראל" או מתוכנת הנהלת החשבונות. אם זו חשבונית רגילה שמופיע עליה גם מספר הקצאה — זו חשבונית, לא אישור הקצאה.
 רשימת הספקים הקיימים: ${sups.join(' | ')}` }
       ]
     }]
@@ -787,7 +790,9 @@ function findExisting(info, docType) {
   const n = normNum(info.docNumber);
   if (!n) return null;
   if (INVOICE_TYPES.includes(docType)) {
-    const r = LF('li2').find(x => normNum(x.num) === n && sameSup(x.sup, info.supplier));
+    const amt = Number(info.amount) || 0;
+    // אותו מספר + אותו סכום = אותה חשבונית, גם אם שם הספק נקרא אחרת (שם עסק / שם בעלים)
+    const r = LF('li2').find(x => normNum(x.num) === n && (sameSup(x.sup, info.supplier) || (amt && Math.abs((Number(x.total) || 0) - amt) <= 1)));
     return r ? { kind: 'חשבונית', num: r.num, date: r.date, total: r.total, paid: r.paid } : null;
   }
   if (docType === 'תעודת משלוח') {
@@ -818,7 +823,13 @@ const r2 = x => Math.round(x * 100) / 100;
 function isOwnDoc(info) {
   const t = v => String(v == null ? '' : v);
   return info.issuedByLuria === true || t(info.issuedByLuria) === 'true' || /516151610/.test(t(info.issuerId).replace(/\D/g, '')) ||
-    /לוריא|luria/i.test(t(info.supplier));
+    /לוריא|luria/i.test(t(info.supplier)) || isCustomerDoc(info);
+}
+// לקוחות שלנו (לא ספקים) — מסמכים מולם לא נקלטים כהוצאה. MADRIN מווינה ≠ מהדרין פרי אור
+const CUSTOMERS = /madrin|(^|[^ה])מדרין/i;
+function isCustomerDoc(info) {
+  const t = v => String(v == null ? '' : v);
+  return info.customerDoc === true || t(info.customerDoc) === 'true' || CUSTOMERS.test(t(info.supplier)) || CUSTOMERS.test(t(info.knownSupplier));
 }
 function allocOf(v) { const d = String(v == null ? '' : v).replace(/\D/g, ''); return d.length >= 6 && d.length <= 12 ? d : ''; }
 function syncToLuriaFarm(info, docType, srcFile) {
@@ -833,6 +844,17 @@ function syncToLuriaFarm(info, docType, srcFile) {
     const total = parseFloat(String(info.amount || '0').replace(/[^\d.\-]/g, '')) || 0;
     const stamp = new Date().toISOString();
 
+    if (docType === 'אישור הקצאה') {
+      const invs = LF('li2');
+      const n = normNum(info.docNumber || info.forInvoice);
+      const cands = n ? invs.filter(x => normNum(x.num) === n) : [];
+      const inv = cands.find(x => sameSup(x.sup, sup)) || cands.find(x => total && Math.abs((Number(x.total) || 0) - total) <= 1) || (cands.length === 1 ? cands[0] : null);
+      if (!inv) return { status: 'allocNoInv' };
+      const a = allocOf(info.allocationNumber);
+      if (a) inv.alloc = a;
+      saveF('li2', invs);
+      return { status: 'alloc', rec: inv, key: 'li2' };
+    }
     if (docType === 'קבלה') {
       const invs = LF('li2');
       const n = normNum(info.forInvoice);
@@ -1493,6 +1515,7 @@ function renderList(fillSuppliers) {
      </div>
      <div class="inv-acts">
       ${x._driveFile ? `<a class="inv-btn" href="${e(x._driveFile)}" target="_blank" rel="noopener">📄 קובץ</a>` : ''}
+      ${x._allocFile ? `<a class="inv-btn" href="${e(x._allocFile)}" target="_blank" rel="noopener">🔢 אישור הקצאה</a>` : ''}
       ${x._driveFolder ? `<a class="inv-btn" href="${e(x._driveFolder)}" target="_blank" rel="noopener">📁 דרייב</a>` : ''}
       <button class="inv-btn add" onclick="this.closest('.inv-row').classList.toggle('open')">⋯ עוד</button>
       <div class="inv-more">
@@ -1703,7 +1726,7 @@ async function sendToDrive(file, name, info, res, box) {
     if (res && res.rec && res.key) {
       const arr = LF(res.key); const x = arr.find(z => String(z.id) === String(res.rec.id));
       if (x) {
-        if (res.status === 'paid' || res.status === 'alreadyPaid') x._receiptFile = up.link; else x._driveFile = up.link;
+        if (res.status === 'paid' || res.status === 'alreadyPaid') x._receiptFile = up.link; else if (res.status === 'alloc') x._allocFile = up.link; else x._driveFile = up.link;
         if (!x._driveFolder || String(x._driveFolder).includes(DRIVE_ROOT_ID)) x._driveFolder = folderUrl;
         localStorage.setItem(res.key, JSON.stringify(arr));
       }
@@ -1766,15 +1789,22 @@ async function approveAndSync(index, noDownload) {
     paid: ok(`✅ חשבונית ${res.rec && res.rec.num} סומנה כשולמה (${date})`),
     alreadyPaid: warn('ℹ️ החשבונית כבר מסומנת כשולמה'),
     noInvoice: warn('ℹ️ החשבונית של הקבלה לא נמצאה במערכת'),
+    alloc: ok(`✅ אישור ההקצאה צורף לחשבונית ${res.rec && res.rec.num} של ${res.rec && res.rec.sup}${res.rec && res.rec.alloc ? ' · מס\' הקצאה ' + res.rec.alloc : ''}`),
+    allocNoInv: warn('ℹ️ החשבונית של אישור ההקצאה לא נמצאה במערכת — קודם להעלות את החשבונית, ואז את האישור'),
     exists: warn('⚠️ כבר קיים במערכת'),
     notSaved: warn(`ℹ️ "${docType}" לא נשמר במערכת`),
-    own: warn('ℹ️ זה מסמך שהנפיקה אתרוגי לוריא (לא של ספק) — לא נשמר במערכת'),
+    own: warn(isCustomerDoc(finalInfo) && !(finalInfo.issuedByLuria === true || String(finalInfo.issuedByLuria) === 'true') ? 'ℹ️ זה מסמך מול לקוח (למשל MADRIN מווינה) — לא ספק, ולכן לא נקלט כהוצאה' : 'ℹ️ זה מסמך שהנפיקה אתרוגי לוריא (לא של ספק) — לא נשמר במערכת'),
     error: `<div class="sync-success" style="color:var(--red)">❌ שגיאה בשמירה: ${res.error || ''}</div>`
   })[res.status];
 
   document.getElementById(`card-${index}`).querySelectorAll('button').forEach(b => b.disabled = true);
   if (!noDownload && res.status !== 'error') {
-    if (toDrive) await sendToDrive(r.file, fileName, finalInfo, res, resultDiv);
+    if (toDrive && res.status === 'allocNoInv') { /* לא מעלים — אין לאן לשייך */ }
+    else if (toDrive && res.status === 'alloc') {
+      const ii = { ...finalInfo, supplier: res.rec.sup, knownSupplier: res.rec.sup, docType: 'אישור הקצאה', date: res.rec.date || finalInfo.date, driveFolder: res.rec._driveFolder || '', docNumber: res.rec.num };
+      await sendToDrive(r.file, buildFileName(ii), ii, res, resultDiv);
+    }
+    else if (toDrive) await sendToDrive(r.file, fileName, finalInfo, res, resultDiv);
     else dlFile(r.file, fileName);
   }
 }
